@@ -1077,7 +1077,7 @@ module.exports = Plugin.define({
 
         return createComponent(ctx.ui.Dialog, {
           title: ctx.t("dialog.title"),
-          size: "normal",
+          size: "fit",
           get description() {
             return pillTitle(ctx, snapshot())
           },
