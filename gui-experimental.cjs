@@ -15,7 +15,7 @@ const { Command, ComposerPill, Ipc, Plugin, TitlebarItem } = require("@opencode/
 const { Schema } = require("effect")
 const { createComponent, createSignal } = require("solid-js")
 
-const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
+const API_BASE = "https://chatgpt.com/backend-api/wham"
 const DEFAULT_CACHE_MS = 60_000
 const FOCUS_MIN_AGE_MS = 30_000
 const DEBOUNCE_MS = 1_500
@@ -36,6 +36,8 @@ function usageToken(ctx) {
     state: Schema.String,
     methods: {
       refresh: { output: Schema.String },
+      resets: { input: Schema.Boolean, output: Schema.String },
+      consume: { input: Schema.String, output: Schema.String },
     },
   })
 }
@@ -145,7 +147,7 @@ function usageFetch() {
   return typeof fetch === "function" ? fetch : undefined
 }
 
-async function requestUsage(token, accountId) {
+async function backendRequest(token, accountId, path, options) {
   const headers = {
     Authorization: `Bearer ${token}`,
     Accept: "application/json",
@@ -153,6 +155,10 @@ async function requestUsage(token, accountId) {
     originator: "codex_cli_rs",
   }
   if (accountId) headers["ChatGPT-Account-Id"] = accountId
+
+  const request = options || {}
+  const body = request.body === undefined ? undefined : JSON.stringify(request.body)
+  if (body !== undefined) headers["Content-Type"] = "application/json"
 
   const doFetch = usageFetch()
   if (!doFetch) {
@@ -163,9 +169,10 @@ async function requestUsage(token, accountId) {
 
   let response
   try {
-    response = await doFetch(USAGE_URL, {
-      method: "GET",
+    response = await doFetch(`${API_BASE}${path}`, {
+      method: request.method || "GET",
       headers,
+      body,
       signal: AbortSignal.timeout(20_000),
     })
   } catch (cause) {
@@ -185,9 +192,29 @@ async function requestUsage(token, accountId) {
   try {
     return await response.json()
   } catch {
-    const error = new Error("usage response is not JSON")
+    const error = new Error("response is not JSON")
     error.code = "parse"
     throw error
+  }
+}
+
+function normalizeResets(raw) {
+  const credits = raw && Array.isArray(raw.credits) ? raw.credits : []
+  return {
+    availableCount: num(raw && raw.available_count),
+    totalEarnedCount: num(raw && raw.total_earned_count),
+    credits: credits
+      .filter((credit) => credit && typeof credit === "object")
+      .map((credit) => ({
+        id: typeof credit.id === "string" ? credit.id : undefined,
+        title: typeof credit.title === "string" ? credit.title : undefined,
+        description: typeof credit.description === "string" ? credit.description : undefined,
+        status: typeof credit.status === "string" ? credit.status : undefined,
+        resetType: typeof credit.reset_type === "string" ? credit.reset_type : undefined,
+        supportedByPlan: credit.is_supported_by_plan !== false,
+        grantedAt: typeof credit.granted_at === "string" ? credit.granted_at : undefined,
+        expiresAt: typeof credit.expires_at === "string" ? credit.expires_at : undefined,
+      })),
   }
 }
 
@@ -245,11 +272,6 @@ function sleep(ms, signal) {
 
 function normalizePlacement(value) {
   return PLACEMENTS.indexOf(value) >= 0 ? value : "composer"
-}
-
-function nextPlacement(value) {
-  const index = PLACEMENTS.indexOf(normalizePlacement(value))
-  return PLACEMENTS[(index + 1) % PLACEMENTS.length]
 }
 
 function setPlacement(stores, value) {
@@ -408,23 +430,63 @@ function detailRows(ctx, snapshot, actions) {
   }
 
   if (snapshot.data.resetCredits && snapshot.data.resetCredits.available > 0) {
-    rows.push({ id: "resets", label: ctx.t("row.resets"), detail: ctx.t("row.resetsDetail", { count: snapshot.data.resetCredits.available }) })
+    rows.push({
+      id: "resets",
+      label: ctx.t("row.resets"),
+      detail: ctx.t("row.resetsDetail", { count: snapshot.data.resetCredits.available }),
+      icon: "refresh",
+      run: actions.settings,
+    })
   }
 
   if (snapshot.data.planType) rows.push({ id: "plan", label: ctx.t("row.plan"), detail: snapshot.data.planType })
 
   rows.push({
-    id: "place",
-    label: ctx.t("row.place"),
-    detail: placementLabel(ctx, actions.placement()),
-    icon: "appearance",
-    run: actions.cyclePlacement,
+    id: "settings",
+    label: ctx.t("row.settings"),
+    icon: "settings-gear",
+    run: actions.settings,
   })
   rows.push({ id: "refresh", label: ctx.t("row.refresh"), icon: "refresh", run: actions.refresh })
   return rows
 }
 
-function detailsMarkdown(ctx, snapshot) {
+function fmtDate(ctx, value) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return new Intl.DateTimeFormat(ctx.locale.locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(date)
+}
+
+function resetsMarkdown(ctx, snapshot, resets) {
+  const usageCount = snapshot && snapshot.ok === true && snapshot.data.resetCredits ? snapshot.data.resetCredits.available : undefined
+
+  if (!resets || resets.pending === true) {
+    if (usageCount === undefined) return ""
+    return [`**${ctx.t("row.resets")}** · ${ctx.t("dialog.resetsAvailable", { count: usageCount })}`, ctx.t("dialog.resetsLoading")].join("\n")
+  }
+
+  if (resets.ok !== true) {
+    const title =
+      usageCount === undefined ? `**${ctx.t("row.resets")}**` : `**${ctx.t("row.resets")}** · ${ctx.t("dialog.resetsAvailable", { count: usageCount })}`
+    return [title, `${ctx.t("dialog.resetsError")}: ${errorText(ctx, resets)}`].join("\n")
+  }
+
+  const count = resets.data.availableCount === undefined ? 0 : resets.data.availableCount
+  const lines = [`**${ctx.t("row.resets")}** · ${ctx.t("dialog.resetsAvailable", { count })}`]
+  const list = resets.data && Array.isArray(resets.data.credits) ? resets.data.credits : []
+  const available = list.filter((credit) => credit.status === "available")
+  if (!available.length) {
+    lines.push(ctx.t("dialog.resetsNone"))
+  } else {
+    for (const credit of available) {
+      const until = credit.expiresAt ? ` — ${ctx.t("dialog.resetsUntil", { date: fmtDate(ctx, credit.expiresAt) })}` : ""
+      lines.push(`- ${credit.title || ctx.t("dialog.resetUntitled")}${until}`)
+    }
+  }
+  return lines.join("\n")
+}
+
+function detailsMarkdown(ctx, snapshot, resets) {
   if (isPending(snapshot)) return ctx.t("dialog.loading")
   if (snapshot.ok !== true) return `**${ctx.t("dialog.error")}**\n\n${errorText(ctx, snapshot)}`
 
@@ -439,8 +501,7 @@ function detailsMarkdown(ctx, snapshot) {
         : ctx.t("row.windowDetail", { left: Math.round(remaining), time: fmtDuration(ctx, reset) }),
     ]
     if (reset !== undefined) {
-      const dateFormatter = new Intl.DateTimeFormat(ctx.locale.locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
-      lines.push(ctx.t("dialog.resetAt", { date: dateFormatter.format(new Date(Date.now() + reset * 1000)) }))
+      lines.push(ctx.t("dialog.resetAt", { date: fmtDate(ctx, new Date(Date.now() + reset * 1000)) }))
     }
     blocks.push(lines.join("  \n"))
   }
@@ -452,14 +513,46 @@ function detailsMarkdown(ctx, snapshot) {
   if (credits && credits.hasCredits) {
     extras.push(`${ctx.t("row.credits")}: **${credits.unlimited ? ctx.t("row.creditsUnlimited") : credits.balance || "0"}**`)
   }
-  if (snapshot.data.resetCredits && snapshot.data.resetCredits.available > 0) {
-    extras.push(`${ctx.t("row.resets")}: **${ctx.t("row.resetsDetail", { count: snapshot.data.resetCredits.available })}**`)
-  }
   if (snapshot.data.planType) extras.push(`${ctx.t("row.plan")}: **${snapshot.data.planType}**`)
   if (extras.length) blocks.push(extras.join("  \n"))
 
+  const resetBlock = resetsMarkdown(ctx, snapshot, resets)
+  if (resetBlock) blocks.push(resetBlock)
+
   blocks.push(`*${ctx.t("dialog.updated", { time: fmtTime(ctx, snapshot.at) })}*`)
   return blocks.join("\n\n")
+}
+
+function resetLabel(ctx, credit) {
+  const title = credit.title || ctx.t("dialog.resetUntitled")
+  return credit.expiresAt ? ctx.t("dialog.resetOption", { title, date: fmtDate(ctx, credit.expiresAt) }) : title
+}
+
+function resetResultToast(ctx, result) {
+  if (result && result.ok === true && result.outcome === "reset") {
+    return {
+      title: ctx.t("reset.title"),
+      description: ctx.t("reset.done", { count: result.windowsReset === undefined ? 0 : result.windowsReset }),
+      variant: "success",
+      duration: 8000,
+    }
+  }
+  if (result && result.ok === true) {
+    const key = `reset.outcome.${result.outcome}`
+    const text = ctx.t(key)
+    return {
+      title: ctx.t("reset.title"),
+      description: text === key ? ctx.t("reset.outcome.unknown") : text,
+      variant: "default",
+      duration: 8000,
+    }
+  }
+  return {
+    title: ctx.t("reset.failed"),
+    description: errorText(ctx, { error: (result && result.error) || { code: "unknown" } }),
+    variant: "error",
+    duration: 9000,
+  }
 }
 
 const i18n = {
@@ -488,7 +581,7 @@ const i18n = {
     "row.resetsDetail": "{{count}} available",
     "row.plan": "Plan",
     "row.refresh": "Refresh",
-    "row.place": "Show limits",
+    "row.settings": "Settings",
     "place.composer": "above the input",
     "place.titlebar": "in the titlebar",
     "place.both": "in both places",
@@ -500,6 +593,25 @@ const i18n = {
     "dialog.updated": "Updated at {{time}}",
     "dialog.placement": "Where to show the limits",
     "dialog.close": "Close",
+    "dialog.resetsAvailable": "{{count}} available",
+    "dialog.resetsLoading": "Reading the available resets…",
+    "dialog.resetsError": "Could not read the resets",
+    "dialog.resetsNone": "No resets available",
+    "dialog.resetsUntil": "until {{date}}",
+    "dialog.resetUntitled": "Rate limit reset",
+    "dialog.resetOption": "{{title}} · until {{date}}",
+    "dialog.resetPick": "Reset to use",
+    "dialog.resetAny": "Next available reset ({{count}})",
+    "dialog.resetUse": "Use reset",
+    "dialog.resetConfirmTitle": "Use a rate limit reset?",
+    "dialog.resetConfirm": "“{{title}}” resets the current limit window. This cannot be undone.",
+    "reset.title": "Rate limit reset",
+    "reset.done": "The limit window was reset ({{count}})",
+    "reset.failed": "Could not use the reset",
+    "reset.outcome.nothing_to_reset": "Nothing to reset — the limit is not reached",
+    "reset.outcome.no_credit": "No resets are available",
+    "reset.outcome.already_redeemed": "This reset was already used",
+    "reset.outcome.unknown": "The reset returned an unknown result",
     "command.description": "Show the remaining ChatGPT limits",
     "err.no_auth": "Codex login not found (~/.codex/auth.json)",
     "err.expired": "Codex token expired — open Codex to refresh it",
@@ -538,7 +650,7 @@ const i18n = {
     "row.resetsDetail": "{{count}} доступно",
     "row.plan": "План",
     "row.refresh": "Обновить",
-    "row.place": "Где показывать",
+    "row.settings": "Настройки",
     "place.composer": "над вводом",
     "place.titlebar": "в заголовке",
     "place.both": "в двух местах",
@@ -550,6 +662,25 @@ const i18n = {
     "dialog.updated": "Обновлено в {{time}}",
     "dialog.placement": "Где показывать лимиты",
     "dialog.close": "Закрыть",
+    "dialog.resetsAvailable": "{{count}} доступно",
+    "dialog.resetsLoading": "Читаю доступные сбросы…",
+    "dialog.resetsError": "Не удалось прочитать сбросы",
+    "dialog.resetsNone": "Нет доступных сбросов",
+    "dialog.resetsUntil": "до {{date}}",
+    "dialog.resetUntitled": "Сброс лимита",
+    "dialog.resetOption": "{{title}} · до {{date}}",
+    "dialog.resetPick": "Какой сброс использовать",
+    "dialog.resetAny": "Ближайший доступный сброс ({{count}})",
+    "dialog.resetUse": "Использовать сброс",
+    "dialog.resetConfirmTitle": "Использовать сброс лимита?",
+    "dialog.resetConfirm": "«{{title}}» сбросит текущее окно лимита. Отменить это нельзя.",
+    "reset.title": "Сброс лимита",
+    "reset.done": "Окно лимита сброшено ({{count}})",
+    "reset.failed": "Не удалось использовать сброс",
+    "reset.outcome.nothing_to_reset": "Сбрасывать нечего — лимит не исчерпан",
+    "reset.outcome.no_credit": "Нет доступных сбросов",
+    "reset.outcome.already_redeemed": "Этот сброс уже использован",
+    "reset.outcome.unknown": "Сброс вернул неизвестный результат",
     "command.description": "Показать остатки лимитов ChatGPT",
     "err.no_auth": "Не найден вход Codex (~/.codex/auth.json)",
     "err.expired": "Токен Codex истёк — откройте Codex, чтобы обновить",
@@ -607,7 +738,7 @@ module.exports = Plugin.define({
         const hadCache = cache !== undefined
         try {
           const auth = readAuth()
-          const raw = await requestUsage(auth.token, auth.accountId)
+          const raw = await backendRequest(auth.token, auth.accountId, "/usage")
           payload = { ok: true, at: Date.now(), data: normalizeUsage(raw) }
           if (force || !hadCache) {
             ctx.log.write("info", "opencode-gpt-stats refreshed", {
@@ -643,6 +774,87 @@ module.exports = Plugin.define({
       return snapshot
     }
 
+    let resetsCache
+    let resetsInflight
+    const pendingResets = JSON.stringify({ pending: true, at: Date.now() })
+
+    const loadResets = async (force) => {
+      if (disposed) return resetsCache ? resetsCache.payload : pendingResets
+
+      if (resetsInflight) {
+        await resetsInflight
+        if (disposed || !force) return resetsCache ? resetsCache.payload : pendingResets
+      }
+
+      if (!force && resetsCache && Date.now() - resetsCache.at < cacheMs) return resetsCache.payload
+
+      const task = (async () => {
+        let payload
+        try {
+          const auth = readAuth()
+          const raw = await backendRequest(auth.token, auth.accountId, "/rate-limit-reset-credits")
+          payload = { ok: true, at: Date.now(), data: normalizeResets(raw) }
+        } catch (cause) {
+          payload = {
+            ok: false,
+            at: Date.now(),
+            error: {
+              code: (cause && cause.code) || "unknown",
+              status: cause && cause.status,
+              message: cause && cause.message ? String(cause.message) : undefined,
+            },
+          }
+          ctx.log.write("warn", "opencode-gpt-stats reset credits failed", { code: payload.error.code, status: payload.error.status, message: payload.error.message })
+        }
+
+        if (disposed) return
+        resetsCache = { at: Date.now(), payload: JSON.stringify(payload) }
+      })()
+
+      resetsInflight = task
+      try {
+        await task
+      } finally {
+        if (resetsInflight === task) resetsInflight = undefined
+      }
+      return resetsCache ? resetsCache.payload : pendingResets
+    }
+
+    const consumeReset = async (input) => {
+      let parsed = {}
+      try {
+        parsed = input ? JSON.parse(input) : {}
+      } catch {
+        parsed = {}
+      }
+      const creditId = parsed && typeof parsed.creditId === "string" && parsed.creditId ? parsed.creditId : undefined
+
+      try {
+        const auth = readAuth()
+        const body = { redeem_request_id: require("node:crypto").randomUUID() }
+        if (creditId) body.credit_id = creditId
+        const raw = await backendRequest(auth.token, auth.accountId, "/rate-limit-reset-credits/consume", { method: "POST", body })
+        const result = {
+          ok: true,
+          outcome: typeof raw.code === "string" ? raw.code : "unknown",
+          windowsReset: num(raw.windows_reset),
+        }
+        ctx.log.write("info", "opencode-gpt-stats reset used", { outcome: result.outcome, windows: result.windowsReset })
+        resetsCache = undefined
+        void load(true)
+        void loadResets(true)
+        return JSON.stringify(result)
+      } catch (cause) {
+        const error = {
+          code: (cause && cause.code) || "unknown",
+          status: cause && cause.status,
+          message: cause && cause.message ? String(cause.message) : undefined,
+        }
+        ctx.log.write("warn", "opencode-gpt-stats reset failed", { code: error.code, status: error.status, message: error.message })
+        return JSON.stringify({ ok: false, error })
+      }
+    }
+
     const trigger = () => {
       if (disposed || debounce) return
       debounce = setTimeout(() => {
@@ -655,6 +867,8 @@ module.exports = Plugin.define({
     provider = ctx.provide(usageToken(ctx), {
       state: () => snapshot,
       refresh: () => load(true),
+      resets: (force) => loadResets(force === true),
+      consume: (input) => consumeReset(input),
     })
 
     // One refresh when the app starts the plugin.
@@ -762,15 +976,89 @@ module.exports = Plugin.define({
       }
     }
 
-    const cyclePlacement = () => setPlacement(stores, nextPlacement(placement()))
+    const [resetState, setResetState] = createSignal(undefined)
+    const [selectedReset, setSelectedReset] = createSignal("")
+
+    const ANY_RESET = "__any__"
+
+    const loadResets = async (force) => {
+      try {
+        const raw = await usage.resets(force === true)
+        setResetState(raw ? JSON.parse(raw) : undefined)
+      } catch (cause) {
+        setResetState({
+          ok: false,
+          at: Date.now(),
+          error: { code: "bridge", message: cause && cause.message ? String(cause.message) : String(cause) },
+        })
+      }
+    }
+
+    const resetChoices = () => {
+      const payload = resetState()
+      if (payload && payload.ok === true) {
+        const list = payload.data && Array.isArray(payload.data.credits) ? payload.data.credits : []
+        return list
+          .filter((credit) => credit.id && credit.status === "available" && credit.supportedByPlan !== false)
+          .map((credit) => ({ value: credit.id, label: resetLabel(ctx, credit) }))
+      }
+      const current = snapshot()
+      const count = current && current.ok === true && current.data.resetCredits ? current.data.resetCredits.available : 0
+      return count > 0 ? [{ value: ANY_RESET, label: ctx.t("dialog.resetAny", { count }) }] : []
+    }
+
+    const currentResetChoice = () => {
+      const choices = resetChoices()
+      const picked = selectedReset()
+      return choices.find((choice) => choice.value === picked) || choices[0]
+    }
 
     const openDetails = () => {
+      void loadResets(false)
       ctx.dialogs.open((dialog) => {
-        const [busy, setBusy] = createSignal(false)
+        const [refreshing, setRefreshing] = createSignal(false)
+        const [consuming, setConsuming] = createSignal(false)
+
+        const showResetResult = (raw) => {
+          let result
+          try {
+            result = raw ? JSON.parse(raw) : { ok: false, error: { code: "unknown" } }
+          } catch {
+            result = { ok: false, error: { code: "parse" } }
+          }
+          void ctx.toast.show(resetResultToast(ctx, result))
+        }
+
         const runRefresh = () => {
-          if (busy()) return
-          setBusy(true)
-          void refresh().finally(() => setBusy(false))
+          if (refreshing()) return
+          setRefreshing(true)
+          void Promise.all([refresh(), loadResets(true)]).finally(() => setRefreshing(false))
+        }
+
+        const useReset = async () => {
+          const choice = currentResetChoice()
+          if (!choice || consuming()) return
+
+          const confirmed = await ctx.dialogs.confirm({
+            title: ctx.t("dialog.resetConfirmTitle"),
+            description: ctx.t("dialog.resetConfirm", { title: choice.label }),
+            confirm: ctx.t("dialog.resetUse"),
+            cancel: ctx.t("dialog.close"),
+            danger: true,
+          })
+          if (!confirmed) return
+
+          setConsuming(true)
+          try {
+            const raw = await usage.consume(JSON.stringify({ creditId: choice.value === ANY_RESET ? undefined : choice.value }))
+            showResetResult(raw)
+          } catch (cause) {
+            showResetResult(JSON.stringify({ ok: false, error: { code: "bridge", message: cause && cause.message ? String(cause.message) : String(cause) } }))
+          } finally {
+            setConsuming(false)
+            setSelectedReset("")
+            void Promise.all([refresh(), loadResets(true)])
+          }
         }
 
         return createComponent(ctx.ui.Dialog, {
@@ -782,7 +1070,7 @@ module.exports = Plugin.define({
           children: [
             createComponent(ctx.ui.Markdown, {
               get text() {
-                return detailsMarkdown(ctx, snapshot())
+                return detailsMarkdown(ctx, snapshot(), resetState())
               },
             }),
             createComponent(ctx.ui.Select, {
@@ -794,13 +1082,41 @@ module.exports = Plugin.define({
               onChange: (value) => setPlacement(stores, value),
               class: "mt-4 max-w-[260px]",
             }),
+            createComponent(ctx.ui.Select, {
+              label: ctx.t("dialog.resetPick"),
+              get options() {
+                return resetChoices()
+              },
+              get value() {
+                const choice = currentResetChoice()
+                return choice ? choice.value : ""
+              },
+              onChange: (value) => setSelectedReset(value),
+              get disabled() {
+                return resetChoices().length === 0 || consuming()
+              },
+              class: "mt-3 max-w-[320px]",
+            }),
+            createComponent(ctx.ui.Button, {
+              variant: "danger",
+              icon: "refresh",
+              get disabled() {
+                return resetChoices().length === 0
+              },
+              get busy() {
+                return consuming()
+              },
+              onClick: useReset,
+              class: "mt-1",
+              children: ctx.t("dialog.resetUse"),
+            }),
           ],
           footer: [
             createComponent(ctx.ui.Button, {
               variant: "neutral",
               icon: "refresh",
               get busy() {
-                return busy()
+                return refreshing()
               },
               onClick: runRefresh,
               children: ctx.t("row.refresh"),
@@ -829,7 +1145,7 @@ module.exports = Plugin.define({
           title: pillTitle(ctx, current),
           icon: ctx.icons.codex,
           tone,
-          rows: detailRows(ctx, current, { refresh, cyclePlacement, placement }),
+          rows: detailRows(ctx, current, { refresh, settings: openDetails }),
         }
       },
     }))

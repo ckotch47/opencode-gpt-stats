@@ -27,9 +27,45 @@ const usage = {
   rate_limit_reset_credits: { available_count: 2 },
 }
 let requests = 0
+let consumeBodies = []
+const resetsPayload = {
+  credits: [
+    {
+      id: "credit-1",
+      reset_type: "codex_rate_limits",
+      is_supported_by_plan: true,
+      status: "available",
+      granted_at: "2026-11-12T22:43:38Z",
+      expires_at: "2026-12-12T22:43:38Z",
+      title: "Full reset",
+      description: "A free rate limit reset",
+    },
+    {
+      id: "credit-2",
+      reset_type: "codex_rate_limits",
+      is_supported_by_plan: true,
+      status: "available",
+      granted_at: "2026-11-26T06:13:45Z",
+      expires_at: "2026-12-26T06:13:45Z",
+      title: "Full reset",
+      description: "A free rate limit reset",
+    },
+  ],
+  available_count: 2,
+  total_earned_count: 0,
+}
 const realFetch = global.fetch
 global.fetch = async (url, init) => {
-  if (String(url).startsWith("https://chatgpt.com")) {
+  const target = String(url)
+  if (target.startsWith("https://chatgpt.com")) {
+    if (target.includes("/rate-limit-reset-credits/consume")) {
+      consumeBodies.push(JSON.parse(init.body))
+      return new Response(JSON.stringify({ code: "reset", windows_reset: 2 }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    if (target.includes("/rate-limit-reset-credits")) {
+      requests += 1
+      return new Response(JSON.stringify(resetsPayload), { status: 200, headers: { "content-type": "application/json" } })
+    }
     requests += 1
     return new Response(JSON.stringify(usage), { status: 200, headers: { "content-type": "application/json" } })
   }
@@ -139,10 +175,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   await sleep(2200)
   if (requests !== 3) throw new Error(`focus should be throttled, got ${requests}`)
 
+  // reset credits details
+  const resetsSnapshot = JSON.parse(await impl.resets(true))
+  if (!resetsSnapshot.ok) throw new Error(`resets failed: ${JSON.stringify(resetsSnapshot)}`)
+  if (resetsSnapshot.data.availableCount !== 2) throw new Error(`expected 2 resets, got ${JSON.stringify(resetsSnapshot.data)}`)
+  if (resetsSnapshot.data.credits[0].id !== "credit-1") throw new Error("reset credit id missing")
+  console.log("[resets]", JSON.stringify({ count: resetsSnapshot.data.availableCount, credits: resetsSnapshot.data.credits.map((credit) => credit.id) }))
+
   /* --- window ----------------------------------------------------------- */
   const prefs = { value: { placement: "composer" }, set(next) { this.value = next } }
   const contributions = []
   const openedDialogs = []
+  const toasts = []
   const windowCtx = {
     id: "opencode-gpt-stats",
     t: (() => {
@@ -159,9 +203,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     signal: new AbortController().signal,
     stores: { prefs },
     icons: { codex: "opencode-gpt-stats:codex" },
-    main: () => ({ state: () => impl.state(), refresh: () => impl.refresh() }),
+    main: () => ({
+      state: () => impl.state(),
+      refresh: () => impl.refresh(),
+      resets: (force) => impl.resets(force),
+      consume: (input) => impl.consume(input),
+    }),
     add: (registry, item) => (contributions.push({ registry, item }), () => {}),
-    dialogs: { open: (render) => (openedDialogs.push(render), { close() {} }) },
+    dialogs: {
+      open: (render) => (openedDialogs.push(render), { close() {} }),
+      confirm: async () => true,
+    },
+    toast: { show: (view) => toasts.push(view) },
     ui: { Dialog: "Dialog", Markdown: "Markdown", Select: "Select", Button: "Button" },
     onCleanup: () => {},
   }
@@ -177,7 +230,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const view = pill.show({ session: {}, screen: {} })
   console.log("[pill]", JSON.stringify({ label: view.label, icon: view.icon, tone: view.tone, rows: view.rows.map((row) => row.label + " | " + (row.detail || "")) }, null, 1))
   if (!view.icon) throw new Error("pill lost the icon")
-  if (!view.rows.some((row) => row.id === "place")) throw new Error("pill lost the placement row")
+  if (!view.rows.some((row) => row.id === "settings")) throw new Error("pill lost the settings row")
   if (pick(gui.TitlebarItem)) throw new Error("titlebar should be hidden for composer placement")
 
   // switch to titlebar
@@ -204,14 +257,37 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const command = pick(gui.Command)
   await command.run()
   if (!openedDialogs.length) throw new Error("command did not open a dialog")
-  const dialogController = { close() {} }
-  const dialog = openedDialogs[0](dialogController)
+  await sleep(300)
+
+  const dialog = openedDialogs[0]({ close() {} })
   const markdown = dialog.props.children.find((child) => child.component === "Markdown")
   if (!markdown) throw new Error("dialog has no markdown")
   const text = markdown.props.text
   console.log("[markdown]\n" + text)
   if (!text.includes("\n")) throw new Error("dialog markdown has no line breaks")
   if (!text.includes("план") && !text.includes("План")) throw new Error("dialog lost the plan row")
+  if (!text.includes("Сбросы лимита")) throw new Error("dialog lost the resets section")
+  if (!text.includes("Full reset")) throw new Error("dialog lost the reset credit")
+  if (!text.includes("до ")) throw new Error("dialog lost the reset expiry")
+
+  const resetSelect = dialog.props.children.find((child) => child.component === "Select" && child.props.label === "Какой сброс использовать")
+  if (!resetSelect) throw new Error("reset select missing")
+  const resetOptions = resetSelect.props.options
+  console.log("[reset choices]", JSON.stringify(resetOptions))
+  if (resetOptions.length !== 2 || resetOptions[0].value !== "credit-1") throw new Error(`bad reset choices: ${JSON.stringify(resetOptions)}`)
+
+  const resetButton = dialog.props.children.find((child) => child.component === "Button" && child.props.variant === "danger")
+  if (!resetButton) throw new Error("reset button missing")
+  await resetButton.props.onClick()
+  await sleep(400)
+
+  if (consumeBodies.length !== 1) throw new Error(`expected one consume call, got ${consumeBodies.length}`)
+  const consumeBody = consumeBodies[0]
+  if (consumeBody.credit_id !== "credit-1") throw new Error(`wrong credit id: ${JSON.stringify(consumeBody)}`)
+  if (!/^[0-9a-f-]{36}$/.test(consumeBody.redeem_request_id || "")) throw new Error(`bad redeem_request_id: ${JSON.stringify(consumeBody)}`)
+  const resetToast = toasts.find((toast) => toast.variant === "success")
+  if (!resetToast) throw new Error(`no success toast: ${JSON.stringify(toasts)}`)
+  console.log("[reset toast]", JSON.stringify(resetToast))
 
   // error branch in the pill
   const failingCtx = {
