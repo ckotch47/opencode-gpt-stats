@@ -1,0 +1,27 @@
+{
+  "name": "opencode-gpt-stats",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ChatGPT/Codex limits in OpenCode Desktop, read from the existing Codex login",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "chatgpt",
+    "codex",
+    "quota",
+    "usage"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/ckotch47/opencode-gpt-stats.git"
+  },
+  "exports": {
+    "./gui-experimental": "./gui-experimental.cjs"
+  },
+  "scripts": {
+    "test": "node test/plugin.test.cjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
