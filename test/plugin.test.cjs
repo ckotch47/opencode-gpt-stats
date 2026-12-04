@@ -99,6 +99,7 @@ const gui = {
   Command: { kind: "registry", id: "command" },
   ComposerPill: { kind: "registry", id: "composer" },
   TitlebarItem: { kind: "registry", id: "titlebar" },
+  SettingsPage: { kind: "settings-page" },
 }
 const effect = { Schema: { String: { kind: "string" }, Boolean: { kind: "boolean" }, Struct: (fields) => ({ kind: "struct", fields }) } }
 const solid = {
@@ -254,7 +255,13 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   prefs.set({ placement: "composer" })
 
   // command opens the dialog with real line breaks
-  const command = pick(gui.Command)
+  const commandEntry = contributions.find((entry) => {
+    if (entry.registry !== gui.Command) return false
+    const item = typeof entry.item === "function" ? entry.item() : entry.item
+    return item.id === "quota"
+  })
+  if (!commandEntry) throw new Error("quota command missing")
+  const command = typeof commandEntry.item === "function" ? commandEntry.item() : commandEntry.item
   await command.run()
   if (!openedDialogs.length) throw new Error("command did not open a dialog")
   await sleep(300)

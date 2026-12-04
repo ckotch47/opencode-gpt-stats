@@ -11,7 +11,7 @@
  * GUI part only: no server part, no network access from the window.
  */
 
-const { Command, ComposerPill, Ipc, Plugin, TitlebarItem } = require("@opencode/plugin/gui")
+const { Command, ComposerPill, Ipc, Plugin, SettingsPage, TitlebarItem } = require("@opencode/plugin/gui")
 const { Schema } = require("effect")
 const { createComponent, createSignal } = require("solid-js")
 
@@ -274,6 +274,21 @@ function normalizePlacement(value) {
   return PLACEMENTS.indexOf(value) >= 0 ? value : "composer"
 }
 
+function placementFlags(value) {
+  const placement = normalizePlacement(value)
+  return {
+    composer: placement === "composer" || placement === "both",
+    titlebar: placement === "titlebar" || placement === "both",
+  }
+}
+
+function placementFromFlags(composer, titlebar) {
+  if (composer && titlebar) return "both"
+  if (composer) return "composer"
+  if (titlebar) return "titlebar"
+  return "none"
+}
+
 function setPlacement(stores, value) {
   if (!stores) return
   const current = stores.value || {}
@@ -435,12 +450,18 @@ function detailRows(ctx, snapshot, actions) {
       label: ctx.t("row.resets"),
       detail: ctx.t("row.resetsDetail", { count: snapshot.data.resetCredits.available }),
       icon: "refresh",
-      run: actions.settings,
+      run: actions.details,
     })
   }
 
   if (snapshot.data.planType) rows.push({ id: "plan", label: ctx.t("row.plan"), detail: snapshot.data.planType })
 
+  rows.push({
+    id: "details",
+    label: ctx.t("row.details"),
+    icon: "status",
+    run: actions.details,
+  })
   rows.push({
     id: "settings",
     label: ctx.t("row.settings"),
@@ -582,6 +603,7 @@ const i18n = {
     "row.resetsDetail": "{{count}} available",
     "row.plan": "Plan",
     "row.refresh": "Refresh",
+    "row.details": "Limits and resets",
     "row.settings": "Settings",
     "place.composer": "above the input",
     "place.titlebar": "in the titlebar",
@@ -614,6 +636,16 @@ const i18n = {
     "reset.outcome.already_redeemed": "This reset was already used",
     "reset.outcome.unknown": "The reset returned an unknown result",
     "command.description": "Show the remaining ChatGPT limits",
+    "command.settings.title": "ChatGPT stats settings",
+    "command.settings.description": "Choose where the limits are shown",
+    "settings.page.title": "ChatGPT stats",
+    "settings.page.description": "Where the remaining limits are shown.",
+    "settings.section.display": "Display",
+    "settings.composer.title": "Above the input",
+    "settings.composer.description": "Show the quota pill above the composer.",
+    "settings.titlebar.title": "In the titlebar",
+    "settings.titlebar.description": "Show a compact quota item in the titlebar.",
+    "settings.bothOff": "With both off the limits are hidden; /quota still opens them.",
     "err.no_auth": "Codex login not found (~/.codex/auth.json)",
     "err.expired": "Codex token expired — open Codex to refresh it",
     "err.unauthorized": "ChatGPT rejected the Codex token",
@@ -651,6 +683,7 @@ const i18n = {
     "row.resetsDetail": "{{count}} доступно",
     "row.plan": "План",
     "row.refresh": "Обновить",
+    "row.details": "Лимиты и сбросы",
     "row.settings": "Настройки",
     "place.composer": "над вводом",
     "place.titlebar": "в заголовке",
@@ -683,6 +716,16 @@ const i18n = {
     "reset.outcome.already_redeemed": "Этот сброс уже использован",
     "reset.outcome.unknown": "Сброс вернул неизвестный результат",
     "command.description": "Показать остатки лимитов ChatGPT",
+    "command.settings.title": "Настройки статистики ChatGPT",
+    "command.settings.description": "Выбрать, где показывать лимиты",
+    "settings.page.title": "ChatGPT лимиты",
+    "settings.page.description": "Где показывать остатки лимитов.",
+    "settings.section.display": "Отображение",
+    "settings.composer.title": "Над полем ввода",
+    "settings.composer.description": "Показывать пилюлю с лимитами над вводом.",
+    "settings.titlebar.title": "В заголовке",
+    "settings.titlebar.description": "Показывать компактный элемент с лимитами в titlebar.",
+    "settings.bothOff": "Если выключить оба, лимиты скрыты; /quota всё равно открывает их.",
     "err.no_auth": "Не найден вход Codex (~/.codex/auth.json)",
     "err.expired": "Токен Codex истёк — откройте Codex, чтобы обновить",
     "err.unauthorized": "ChatGPT отклонил токен Codex",
@@ -695,6 +738,51 @@ const i18n = {
     "time.hoursMinutes": "{{h}}ч {{m}}м",
     "time.minutes": "{{m}}м",
   },
+}
+
+function renderStatsSettings(ctx, stores) {
+  const placement = () => normalizePlacement(stores && stores.value && stores.value.placement)
+  const row = (id, title, description, getChecked, onChange) =>
+    createComponent(ctx.ui.SettingsRow, {
+      id,
+      title,
+      description,
+      children: createComponent(ctx.ui.Switch, {
+        label: title,
+        hideLabel: true,
+        get checked() {
+          return getChecked()
+        },
+        onChange,
+      }),
+    })
+  const setFlags = (composer, titlebar) => setPlacement(stores, placementFromFlags(composer, titlebar))
+
+  return createComponent(ctx.ui.SettingsLayout, {
+    title: ctx.t("settings.page.title"),
+    description: ctx.t("settings.page.description"),
+    children: [
+      createComponent(ctx.ui.SettingsSection, {
+        title: ctx.t("settings.section.display"),
+        children: [
+          row(
+            "composer",
+            ctx.t("settings.composer.title"),
+            ctx.t("settings.composer.description"),
+            () => placementFlags(placement()).composer,
+            (checked) => setFlags(checked, placementFlags(placement()).titlebar),
+          ),
+          row(
+            "titlebar",
+            ctx.t("settings.titlebar.title"),
+            ctx.t("settings.titlebar.description"),
+            () => placementFlags(placement()).titlebar,
+            (checked) => setFlags(placementFlags(placement()).composer, checked),
+          ),
+        ],
+      }),
+    ],
+  })
 }
 
 module.exports = Plugin.define({
@@ -1088,15 +1176,6 @@ module.exports = Plugin.define({
               },
             }),
             createComponent(ctx.ui.Select, {
-              label: ctx.t("dialog.placement"),
-              options: PLACEMENTS.map((value) => ({ value, label: placementLabel(ctx, value) })),
-              get value() {
-                return placement()
-              },
-              onChange: (value) => setPlacement(stores, value),
-              class: "mt-4 max-w-[260px]",
-            }),
-            createComponent(ctx.ui.Select, {
               label: ctx.t("dialog.resetPick"),
               get options() {
                 return resetChoices()
@@ -1146,6 +1225,17 @@ module.exports = Plugin.define({
       })
     }
 
+    ctx.add(SettingsPage, () => ({
+      id: "opencode-gpt-stats",
+      title: ctx.t("settings.page.title"),
+      icon: "status",
+      entries: [
+        { id: "composer", title: ctx.t("settings.composer.title"), description: ctx.t("settings.composer.description") },
+        { id: "titlebar", title: ctx.t("settings.titlebar.title"), description: ctx.t("settings.titlebar.description") },
+      ],
+      render: () => renderStatsSettings(ctx, stores),
+    }))
+
     ctx.add(ComposerPill, () => ({
       id: "limits",
       order: 10,
@@ -1159,7 +1249,7 @@ module.exports = Plugin.define({
           title: pillTitle(ctx, current),
           icon: ctx.icons.codex,
           tone,
-          rows: detailRows(ctx, current, { refresh, settings: openDetails }),
+          rows: detailRows(ctx, current, { refresh, details: openDetails, settings: () => ctx.layout.settings("opencode-gpt-stats") }),
         }
       },
     }))
@@ -1175,6 +1265,15 @@ module.exports = Plugin.define({
         run: openDetails,
       }
     })
+
+    ctx.add(Command, () => ({
+      id: "quota-settings",
+      title: ctx.t("command.settings.title"),
+      description: ctx.t("command.settings.description"),
+      keywords: "chatgpt quota settings настройки отображение",
+      slash: { name: "quota-settings" },
+      run: () => ctx.layout.settings("opencode-gpt-stats"),
+    }))
 
     ctx.add(Command, () => ({
       id: "quota",
