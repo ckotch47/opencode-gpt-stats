@@ -462,12 +462,6 @@ function detailRows(ctx, snapshot, actions) {
     icon: "status",
     run: actions.details,
   })
-  rows.push({
-    id: "settings",
-    label: ctx.t("row.settings"),
-    icon: "settings-gear",
-    run: actions.settings,
-  })
   rows.push({ id: "refresh", label: ctx.t("row.refresh"), icon: "refresh", run: actions.refresh })
   return rows
 }
@@ -1249,7 +1243,7 @@ module.exports = Plugin.define({
           title: pillTitle(ctx, current),
           icon: ctx.icons.codex,
           tone,
-          rows: detailRows(ctx, current, { refresh, details: openDetails, settings: () => ctx.layout.settings("opencode-gpt-stats") }),
+          rows: detailRows(ctx, current, { refresh, details: openDetails }),
         }
       },
     }))
