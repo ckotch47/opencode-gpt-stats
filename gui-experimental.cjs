@@ -506,7 +506,7 @@ function detailsMarkdown(ctx, snapshot, resets) {
   if (isPending(snapshot)) return ctx.t("dialog.loading")
   if (snapshot.ok !== true) return `**${ctx.t("dialog.error")}**\n\n${errorText(ctx, snapshot)}`
 
-  const blocks = []
+  const blocks = [`*${ctx.t("dialog.updated", { time: fmtTime(ctx, snapshot.at) })}*`]
   for (const window of snapshot.data.windows) {
     const remaining = Math.max(0, Math.min(100, 100 - window.usedPercent))
     const reset = windowResetSeconds(window)
@@ -535,7 +535,6 @@ function detailsMarkdown(ctx, snapshot, resets) {
   const resetBlock = resetsMarkdown(ctx, snapshot, resets)
   if (resetBlock) blocks.push(resetBlock)
 
-  blocks.push(`*${ctx.t("dialog.updated", { time: fmtTime(ctx, snapshot.at) })}*`)
   return blocks.join("\n\n")
 }
 
