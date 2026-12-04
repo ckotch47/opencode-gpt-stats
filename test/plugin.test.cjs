@@ -231,7 +231,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const view = pill.show({ session: {}, screen: {} })
   console.log("[pill]", JSON.stringify({ label: view.label, icon: view.icon, tone: view.tone, rows: view.rows.map((row) => row.label + " | " + (row.detail || "")) }, null, 1))
   if (!view.icon) throw new Error("pill lost the icon")
-  if (!view.rows.some((row) => row.id === "settings")) throw new Error("pill lost the settings row")
+  if (!view.rows.some((row) => row.id === "details")) throw new Error("pill lost the details row")
   if (pick(gui.TitlebarItem)) throw new Error("titlebar should be hidden for composer placement")
 
   // switch to titlebar
