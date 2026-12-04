@@ -462,13 +462,13 @@ function resetsMarkdown(ctx, snapshot, resets) {
 
   if (!resets || resets.pending === true) {
     if (usageCount === undefined) return ""
-    return [`**${ctx.t("row.resets")}** · ${ctx.t("dialog.resetsAvailable", { count: usageCount })}`, ctx.t("dialog.resetsLoading")].join("\n")
+    return [`**${ctx.t("row.resets")}** · ${ctx.t("dialog.resetsAvailable", { count: usageCount })}`, ctx.t("dialog.resetsLoading")].join("\n\n")
   }
 
   if (resets.ok !== true) {
     const title =
       usageCount === undefined ? `**${ctx.t("row.resets")}**` : `**${ctx.t("row.resets")}** · ${ctx.t("dialog.resetsAvailable", { count: usageCount })}`
-    return [title, `${ctx.t("dialog.resetsError")}: ${errorText(ctx, resets)}`].join("\n")
+    return [title, ctx.t("dialog.resetsUnavailable")].join("\n\n")
   }
 
   const count = resets.data.availableCount === undefined ? 0 : resets.data.availableCount
@@ -477,13 +477,14 @@ function resetsMarkdown(ctx, snapshot, resets) {
   const available = list.filter((credit) => credit.status === "available")
   if (!available.length) {
     lines.push(ctx.t("dialog.resetsNone"))
-  } else {
-    for (const credit of available) {
-      const until = credit.expiresAt ? ` — ${ctx.t("dialog.resetsUntil", { date: fmtDate(ctx, credit.expiresAt) })}` : ""
-      lines.push(`- ${credit.title || ctx.t("dialog.resetUntitled")}${until}`)
-    }
+    return lines.join("\n\n")
   }
-  return lines.join("\n")
+
+  const items = available.map((credit) => {
+    const until = credit.expiresAt ? ` — ${ctx.t("dialog.resetsUntil", { date: fmtDate(ctx, credit.expiresAt) })}` : ""
+    return `- ${credit.title || ctx.t("dialog.resetUntitled")}${until}`
+  })
+  return [lines[0], items.join("\n")].join("\n\n")
 }
 
 function detailsMarkdown(ctx, snapshot, resets) {
@@ -595,7 +596,7 @@ const i18n = {
     "dialog.close": "Close",
     "dialog.resetsAvailable": "{{count}} available",
     "dialog.resetsLoading": "Reading the available resets…",
-    "dialog.resetsError": "Could not read the resets",
+    "dialog.resetsUnavailable": "Could not load the resets. Press Refresh.",
     "dialog.resetsNone": "No resets available",
     "dialog.resetsUntil": "until {{date}}",
     "dialog.resetUntitled": "Rate limit reset",
@@ -664,7 +665,7 @@ const i18n = {
     "dialog.close": "Закрыть",
     "dialog.resetsAvailable": "{{count}} доступно",
     "dialog.resetsLoading": "Читаю доступные сбросы…",
-    "dialog.resetsError": "Не удалось прочитать сбросы",
+    "dialog.resetsUnavailable": "Не удалось загрузить сбросы. Нажмите «Обновить».",
     "dialog.resetsNone": "Нет доступных сбросов",
     "dialog.resetsUntil": "до {{date}}",
     "dialog.resetUntitled": "Сброс лимита",
@@ -777,13 +778,14 @@ module.exports = Plugin.define({
     let resetsCache
     let resetsInflight
     const pendingResets = JSON.stringify({ pending: true, at: Date.now() })
+    let lastResetsPayload = pendingResets
 
     const loadResets = async (force) => {
-      if (disposed) return resetsCache ? resetsCache.payload : pendingResets
+      if (disposed) return resetsCache ? resetsCache.payload : lastResetsPayload
 
       if (resetsInflight) {
         await resetsInflight
-        if (disposed || !force) return resetsCache ? resetsCache.payload : pendingResets
+        if (disposed || !force) return resetsCache ? resetsCache.payload : lastResetsPayload
       }
 
       if (!force && resetsCache && Date.now() - resetsCache.at < cacheMs) return resetsCache.payload
@@ -808,7 +810,9 @@ module.exports = Plugin.define({
         }
 
         if (disposed) return
-        resetsCache = { at: Date.now(), payload: JSON.stringify(payload) }
+        lastResetsPayload = JSON.stringify(payload)
+        // Do not cache failures: the next open or Refresh should try again.
+        resetsCache = payload.ok === true ? { at: Date.now(), payload: lastResetsPayload } : undefined
       })()
 
       resetsInflight = task
@@ -817,7 +821,7 @@ module.exports = Plugin.define({
       } finally {
         if (resetsInflight === task) resetsInflight = undefined
       }
-      return resetsCache ? resetsCache.payload : pendingResets
+      return lastResetsPayload
     }
 
     const consumeReset = async (input) => {
@@ -982,15 +986,25 @@ module.exports = Plugin.define({
     const ANY_RESET = "__any__"
 
     const loadResets = async (force) => {
-      try {
+      const read = async () => {
         const raw = await usage.resets(force === true)
-        setResetState(raw ? JSON.parse(raw) : undefined)
+        return raw ? JSON.parse(raw) : undefined
+      }
+      try {
+        setResetState(await read())
       } catch (cause) {
-        setResetState({
-          ok: false,
-          at: Date.now(),
-          error: { code: "bridge", message: cause && cause.message ? String(cause.message) : String(cause) },
-        })
+        // The main instance restarts when the plugin reloads; one retry covers
+        // the moment when its Ipc is not available yet.
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 400))
+          setResetState(await read())
+        } catch (again) {
+          setResetState({
+            ok: false,
+            at: Date.now(),
+            error: { code: "bridge", message: again && again.message ? String(again.message) : String(again) },
+          })
+        }
       }
     }
 
