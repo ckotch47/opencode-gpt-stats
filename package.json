@@ -13,7 +13,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/ckotch47/opencode-gpt-stats.git"
+    "url": "git+https://github.com/ckotch47/opencode-gpt-stats.git"
   },
   "exports": {
     "./gui-experimental": "./gui-experimental.cjs"

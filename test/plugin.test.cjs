@@ -226,7 +226,33 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   console.log("[pill error]", JSON.stringify({ label: failingView.label, tone: failingView.tone, rows: failingView.rows.map((row) => row.label) }))
   if (failingView.tone !== "danger") throw new Error("error tone missing")
 
-  console.log(`\nOK requests=${requests} sseConnections=${sseConnections}`)
+  // a differently named install folder must still work: the Ipc id follows ctx.id
+  const portableId = "some-other-folder"
+  const portableIpc = new Map()
+  definition.main({
+    ...mainCtx,
+    id: portableId,
+    log: { write: () => {} },
+    provide: (ipc, impl) => (portableIpc.set(ipc.id, impl), { changed: () => {}, emit: () => {}, dispose: () => {} }),
+    onCleanup: () => {},
+  })
+  if (!portableIpc.get(`${portableId}.usage`)) throw new Error("portable Ipc id missing")
+
+  const portableContributions = []
+  definition.setup({
+    ...windowCtx,
+    id: portableId,
+    icons: { codex: `${portableId}:codex` },
+    main: () => ({ state: () => portableIpc.get(`${portableId}.usage`).state(), refresh: () => portableIpc.get(`${portableId}.usage`).refresh() }),
+    add: (registry, item) => (portableContributions.push({ registry, item }), () => {}),
+    dialogs: { open: () => ({ close() {} }) },
+  })
+  const portablePill = portableContributions.find((entry) => entry.registry === gui.ComposerPill)
+  const portableView = (typeof portablePill.item === "function" ? portablePill.item() : portablePill.item).show({ session: {}, screen: {} })
+  if (!portableView) throw new Error("portable setup produced no pill")
+  console.log("[portable]", portableId, JSON.stringify(portableView.label))
+
+  console.log(`\nOK requests=${requests} sseConnections=${sseConnections} portable=${portableId}`)
   server.close()
   global.fetch = realFetch
   fs.rmSync(home, { recursive: true, force: true })

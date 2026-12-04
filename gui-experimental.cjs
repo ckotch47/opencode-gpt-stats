@@ -25,14 +25,20 @@ const CODEX_ICON =
 
 const PLACEMENTS = ["composer", "titlebar", "both", "none"]
 
-/** main <-> window bridge. The snapshot travels as JSON so the bridge needs one schema. */
-const Usage = Ipc.define({
-  id: "opencode-gpt-stats.usage",
-  state: Schema.String,
-  methods: {
-    refresh: { output: Schema.String },
-  },
-})
+/**
+ * The main <-> window bridge. The snapshot travels as JSON so the bridge needs
+ * one schema. The id follows the plugin id the host assigns, so the folder can
+ * have any name and still install cleanly on another machine.
+ */
+function usageToken(ctx) {
+  return Ipc.define({
+    id: `${ctx.id}.usage`,
+    state: Schema.String,
+    methods: {
+      refresh: { output: Schema.String },
+    },
+  })
+}
 
 /* ------------------------------------------------------------------ main */
 
@@ -646,7 +652,7 @@ module.exports = Plugin.define({
       if (debounce && typeof debounce.unref === "function") debounce.unref()
     }
 
-    provider = ctx.provide(Usage, {
+    provider = ctx.provide(usageToken(ctx), {
       state: () => snapshot,
       refresh: () => load(true),
     })
@@ -660,7 +666,7 @@ module.exports = Plugin.define({
     let watcher
     try {
       watcher = fs.watch(path.dirname(authPath()), { persistent: false }, (_event, filename) => {
-        if (!filename || String(filename) === "auth.json") trigger()
+        if (!filename || String(filename).endsWith("auth.json")) trigger()
       })
       watcher.on("error", () => {})
     } catch {
@@ -730,7 +736,7 @@ module.exports = Plugin.define({
     })
   },
   setup(ctx) {
-    const usage = ctx.main(Usage)
+    const usage = ctx.main(usageToken(ctx))
     const stores = ctx.stores.prefs
     const placement = () => normalizePlacement(stores && stores.value && stores.value.placement)
 
