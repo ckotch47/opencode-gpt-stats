@@ -44,7 +44,7 @@ function usageToken(ctx) {
 
 /* ------------------------------------------------------------------ main */
 
-const { authPath, readAuth, tokenExpiry, num, normalizeWindow, normalizeUsage, usageFetch, backendRequest, normalizeResets } = require("../entities/quota-service.cjs")
+const { authPath, readAuth, tokenExpiry, num, normalizeWindow, normalizeUsage, usageFetch, backendRequest, normalizeResets, normalizeConsume } = require("../entities/quota-service.cjs")
 
 const { parseEventStream, readEventStream, sleep } = require("../shared/event-lifecycle.cjs")
 
@@ -277,7 +277,7 @@ module.exports = Plugin.define({
               message: cause && cause.message ? String(cause.message) : undefined,
             },
           }
-          ctx.log.write("warn", "opencode-gpt-stats request failed", { code: payload.error.code, status: payload.error.status, message: payload.error.message })
+          ctx.log.write("warn", "opencode-gpt-stats request failed", { code: payload.error.code, status: payload.error.status })
         }
 
         if (disposed) return
@@ -325,7 +325,7 @@ module.exports = Plugin.define({
               message: cause && cause.message ? String(cause.message) : undefined,
             },
           }
-          ctx.log.write("warn", "opencode-gpt-stats reset credits failed", { code: payload.error.code, status: payload.error.status, message: payload.error.message })
+          ctx.log.write("warn", "opencode-gpt-stats reset credits failed", { code: payload.error.code, status: payload.error.status })
         }
 
         if (disposed) return
@@ -357,11 +357,7 @@ module.exports = Plugin.define({
         const body = { redeem_request_id: require("node:crypto").randomUUID() }
         if (creditId) body.credit_id = creditId
         const raw = await backendRequest(auth.token, auth.accountId, "/rate-limit-reset-credits/consume", { method: "POST", body })
-        const result = {
-          ok: true,
-          outcome: typeof raw.code === "string" ? raw.code : "unknown",
-          windowsReset: num(raw.windows_reset),
-        }
+        const result = { ok: true, ...normalizeConsume(raw) }
         ctx.log.write("info", "opencode-gpt-stats reset used", { outcome: result.outcome, windows: result.windowsReset })
         resetsCache = undefined
         void load(true)
@@ -373,7 +369,7 @@ module.exports = Plugin.define({
           status: cause && cause.status,
           message: cause && cause.message ? String(cause.message) : undefined,
         }
-        ctx.log.write("warn", "opencode-gpt-stats reset failed", { code: error.code, status: error.status, message: error.message })
+        ctx.log.write("warn", "opencode-gpt-stats reset failed", { code: error.code, status: error.status })
         return JSON.stringify({ ok: false, error })
       }
     }

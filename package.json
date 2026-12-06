@@ -20,7 +20,7 @@
   },
   "scripts": {
     "build": "vite build",
-    "test": "npm run build && node test/plugin.test.cjs"
+    "test": "npm run build && node test/plugin.test.cjs && node test/boundary.test.cjs"
   },
   "devDependencies": {
     "@opencode/plugin": "2.4.5",

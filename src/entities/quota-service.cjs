@@ -1,5 +1,7 @@
 // Codex authentication and ChatGPT quota API boundary.
 const API_BASE = "https://chatgpt.com/backend-api/wham"
+const REQUEST_TIMEOUT_MS = 20_000
+const MAX_RESPONSE_BYTES = 1_048_576
 function authPath() {
   const path = require("node:path")
   const os = require("node:os")
@@ -71,9 +73,19 @@ function normalizeWindow(kind, window) {
 }
 
 function normalizeUsage(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !raw.rate_limit || typeof raw.rate_limit !== "object") {
+    const error = new Error("usage response schema changed")
+    error.code = "schema"
+    throw error
+  }
   const rate = raw && raw.rate_limit && typeof raw.rate_limit === "object" ? raw.rate_limit : {}
   const primary = normalizeWindow("primary", rate.primary_window)
   const secondary = normalizeWindow("secondary", rate.secondary_window)
+  if (!primary && !secondary) {
+    const error = new Error("usage response has no recognized rate-limit window")
+    error.code = "schema"
+    throw error
+  }
 
   const credits = raw && raw.credits && typeof raw.credits === "object" ? raw.credits : undefined
   const resets = raw && raw.rate_limit_reset_credits && typeof raw.rate_limit_reset_credits === "object" ? raw.rate_limit_reset_credits : undefined
@@ -103,6 +115,38 @@ function usageFetch() {
   return typeof fetch === "function" ? fetch : undefined
 }
 
+async function boundedResponseText(response) {
+  const reader = response.body && typeof response.body.getReader === "function" ? response.body.getReader() : undefined
+  if (!reader) {
+    const text = await response.text()
+    if (Buffer.byteLength(text, "utf8") > MAX_RESPONSE_BYTES) {
+      const error = new Error("response too large")
+      error.code = "schema"
+      throw error
+    }
+    return text
+  }
+  const chunks = []
+  let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > MAX_RESPONSE_BYTES) {
+        await reader.cancel()
+        const error = new Error("response too large")
+        error.code = "schema"
+        throw error
+      }
+      chunks.push(Buffer.from(value))
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return Buffer.concat(chunks).toString("utf8")
+}
+
 async function backendRequest(token, accountId, path, options) {
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -129,11 +173,11 @@ async function backendRequest(token, accountId, path, options) {
       method: request.method || "GET",
       headers,
       body,
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
   } catch (cause) {
-    const error = new Error(cause && cause.message ? cause.message : "request failed")
-    error.code = "network"
+    const error = new Error("request failed")
+    error.code = cause && (cause.name === "TimeoutError" || cause.name === "AbortError") ? "timeout" : "network"
     throw error
   }
 
@@ -145,9 +189,17 @@ async function backendRequest(token, accountId, path, options) {
     throw error
   }
 
+  const contentLength = Number(response.headers && response.headers.get && response.headers.get("content-length"))
+  if (Number.isFinite(contentLength) && contentLength > MAX_RESPONSE_BYTES) {
+    const error = new Error("response too large")
+    error.code = "schema"
+    throw error
+  }
   try {
-    return await response.json()
-  } catch {
+    const text = await boundedResponseText(response)
+    return JSON.parse(text)
+  } catch (cause) {
+    if (cause && cause.code === "schema") throw cause
     const error = new Error("response is not JSON")
     error.code = "parse"
     throw error
@@ -155,7 +207,25 @@ async function backendRequest(token, accountId, path, options) {
 }
 
 function normalizeResets(raw) {
-  const credits = raw && Array.isArray(raw.credits) ? raw.credits : []
+  const schemaError = () => {
+    const error = new Error("reset response schema changed")
+    error.code = "schema"
+    throw error
+  }
+  if (
+    !raw || typeof raw !== "object" || Array.isArray(raw) ||
+    num(raw.available_count) === undefined || num(raw.total_earned_count) === undefined ||
+    !Array.isArray(raw.credits)
+  ) schemaError()
+  for (const credit of raw.credits) {
+    if (
+      !credit || typeof credit !== "object" || Array.isArray(credit) ||
+      typeof credit.id !== "string" || !credit.id ||
+      typeof credit.status !== "string" ||
+      typeof credit.is_supported_by_plan !== "boolean"
+    ) schemaError()
+  }
+  const credits = raw.credits
   return {
     availableCount: num(raw && raw.available_count),
     totalEarnedCount: num(raw && raw.total_earned_count),
@@ -174,5 +244,18 @@ function normalizeResets(raw) {
   }
 }
 
+function normalizeConsume(raw) {
+  if (
+    !raw || typeof raw !== "object" || Array.isArray(raw) ||
+    typeof raw.code !== "string" || !raw.code ||
+    num(raw.windows_reset) === undefined
+  ) {
+    const error = new Error("reset consume response schema changed")
+    error.code = "schema"
+    throw error
+  }
+  return { outcome: raw.code, windowsReset: num(raw.windows_reset) }
+}
 
-module.exports = { authPath, readAuth, tokenExpiry, num, normalizeWindow, normalizeUsage, usageFetch, backendRequest, normalizeResets }
+
+module.exports = { authPath, readAuth, tokenExpiry, num, normalizeWindow, normalizeUsage, usageFetch, backendRequest, normalizeResets, normalizeConsume, boundedResponseText, REQUEST_TIMEOUT_MS, MAX_RESPONSE_BYTES }

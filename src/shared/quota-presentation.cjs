@@ -250,7 +250,7 @@ function detailsMarkdown(ctx, snapshot, resets) {
     if (reset !== undefined) {
       lines.push(ctx.t("dialog.resetAt", { date: fmtDate(ctx, new Date(Date.now() + reset * 1000)) }))
     }
-    blocks.push(lines.join("  \n"))
+    blocks.push(lines.join(`${" ".repeat(2)}${String.fromCharCode(10)}`))
   }
 
   if (snapshot.data.limitReached) blocks.push(`**${ctx.t("row.limit")}**`)
@@ -261,12 +261,12 @@ function detailsMarkdown(ctx, snapshot, resets) {
     extras.push(`${ctx.t("row.credits")}: **${credits.unlimited ? ctx.t("row.creditsUnlimited") : credits.balance || "0"}**`)
   }
   if (snapshot.data.planType) extras.push(`${ctx.t("row.plan")}: **${snapshot.data.planType}**`)
-  if (extras.length) blocks.push(extras.join("  \n"))
+  if (extras.length) blocks.push(extras.join(`${" ".repeat(2)}\n`))
 
   const resetBlock = resetsMarkdown(ctx, snapshot, resets)
   if (resetBlock) blocks.push(resetBlock)
 
-  return blocks.join("\n\n")
+  return blocks.join(String.fromCharCode(10).repeat(2))
 }
 
 function resetLabel(ctx, credit) {
