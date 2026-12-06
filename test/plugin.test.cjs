@@ -123,7 +123,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
   const port = server.address().port
 
-  const definition = require(PLUGIN)
+  const pluginBundle = require(PLUGIN)
+  const definition = pluginBundle.default || pluginBundle
 
   /* --- main ------------------------------------------------------------- */
   const windowListeners = new Map()
@@ -231,6 +232,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const view = pill.show({ session: {}, screen: {} })
   console.log("[pill]", JSON.stringify({ label: view.label, icon: view.icon, tone: view.tone, rows: view.rows.map((row) => row.label + " | " + (row.detail || "")) }, null, 1))
   if (!view.icon) throw new Error("pill lost the icon")
+  if (!view.label || !view.title) throw new Error("composer slot needs accessible label and explanatory title")
   if (!view.rows.some((row) => row.id === "details")) throw new Error("pill lost the details row")
   if (pick(gui.TitlebarItem)) throw new Error("titlebar should be hidden for composer placement")
 
@@ -239,6 +241,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   if (pill.show({ session: {}, screen: {} }) !== undefined) throw new Error("pill should hide for titlebar placement")
   const bar = pick(gui.TitlebarItem)
   if (!bar || !bar.icon) throw new Error("titlebar item missing")
+  if (!bar.label || !bar.title || typeof bar.run !== "function") throw new Error("titlebar slot needs a named, actionable control")
   console.log("[titlebar]", JSON.stringify({ label: bar.label, icon: bar.icon }))
 
   // both
@@ -282,6 +285,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const resetOptions = resetSelect.props.options
   console.log("[reset choices]", JSON.stringify(resetOptions))
   if (resetOptions.length !== 2 || resetOptions[0].value !== "credit-1") throw new Error(`bad reset choices: ${JSON.stringify(resetOptions)}`)
+  const closeButton = dialog.props.footer.find((child) => child.component === "Button" && child.props.children === "Закрыть")
+  if (!closeButton || closeButton.props.autofocus !== true || typeof closeButton.props.onClick !== "function") {
+    throw new Error("modal needs an initially focused, operable named close control")
+  }
 
   const resetButton = dialog.props.children.find((child) => child.component === "Button" && child.props.variant === "danger")
   if (!resetButton) throw new Error("reset button missing")
